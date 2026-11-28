@@ -3236,568 +3236,6 @@ Restock: %s
 		return nil
 	end
 
-	local lua4 = lua3 or fn5("dev/testers.lua")
-
-	tbl6.SendNotify = function(arg, arg2, arg3, arg4, arg5, arg6)
-		pcall(function()
-			if lua4 and lua4.Notification and lua4.Notification.Notify then
-				lua4.Notification:Notify({ Title = arg2, Description = arg3, Buttons = arg5, Id = arg6 }, { Time = arg4 or 5 })
-			end
-		end)
-	end
-
-	-- ================================================================
--- [VoidVIP Silent Aim] 完整移植到 QuantumOnyx
--- ================================================================
-
--- 保留 QuantumOnyx 原有的局部变量（供其他模块使用）
-local name = nil
-local v19 = nil
-local fn12 = nil
-local position = nil
-local humanoidRootPart2 = nil
-
--- ----------------------------------------------------------------
--- 自瞄配置默认值（写入 tbl，随 QuantumOnyx 配置系统保存）
--- ----------------------------------------------------------------
-local SA_DEFAULTS = {
-    SilentAimM1R             = false,
-    SilentAimSkill           = false,
-    SilentAimSkills          = {"Z","X","C","V","F"},
-    SilentAimShowFOV         = false,
-    SilentAimFOV             = 100,
-    SilentAimFOVMode         = "跟随鼠标",
-    SilentAimFOVThickness    = 2,
-    SilentAimPart            = "Head",
-    SilentAimTargetPlayers   = false,
-    SilentAimTargetMobs      = false,
-    SilentAimShowLine        = false,
-    SilentAimTeamCheck       = false,
-    SilentAimExcludePVP      = false,
-    SilentAimExcludeSafeZone = false,
-    SilentAimMethod          = "鼠标最近的玩家",
-    SilentAimSelectedPlayer  = "",
-}
-for k, v in pairs(SA_DEFAULTS) do
-    if tbl[k] == nil then tbl[k] = v end
-end
-
--- ----------------------------------------------------------------
--- 安全区坐标（与 VoidVIP 完全一致）
--- ----------------------------------------------------------------
-local SA_SafeZones = {
-    Sea1 = {
-        {pos=Vector3.new(-3000,250,2057),   r=700},
-        {pos=Vector3.new(1101,16,1446),     r=400},
-    },
-    Sea2 = {
-        {pos=Vector3.new(-12,29,2840),      r=200},
-        {pos=Vector3.new(-376,149,307),     r=150},
-        {pos=Vector3.new(-6437,306,-4730),  r=150},
-    },
-    Sea3 = {
-        {pos=Vector3.new(-338,21,5539),     r=200},
-        {pos=Vector3.new(-12550,337,-7506), r=400},
-        {pos=Vector3.new(-5046,315,-2993),  r=300},
-        {pos=Vector3.new(-16228,9,443),     r=300},
-        {pos=Vector3.new(28695,14959,-81),  r=10000},
-        {pos=Vector3.new(9637,-1989,9618),  r=10000},
-    },
-}
-
-local function SA_GetSafeZones()
-    if flag  then return SA_SafeZones.Sea1 end
-    if flag2 then return SA_SafeZones.Sea2 end
-    if flag3 then return SA_SafeZones.Sea3 end
-    return nil
-end
-
-local function SA_IsInSafeZone(plr)
-    if not plr or not plr.Character then return false end
-    if plr:GetAttribute("SafeZone")   == true then return true end
-    if plr:GetAttribute("InSafeZone") == true then return true end
-    local hrp = plr.Character:FindFirstChild("HumanoidRootPart")
-    if not hrp then return false end
-    local zones = SA_GetSafeZones()
-    if not zones then return false end
-    for _, z in ipairs(zones) do
-        if (hrp.Position - z.pos).Magnitude <= z.r then return true end
-    end
-    return false
-end
-
--- ----------------------------------------------------------------
--- 盟友 / 敌人判断（与 VoidVIP IsSilentAimAlly 完全一致）
--- ----------------------------------------------------------------
-local function SA_IsAlly(plr)
-    local main = localPlayer:FindFirstChild("PlayerGui")
-        and localPlayer.PlayerGui:FindFirstChild("Main")
-    local frame = main
-        and main:FindFirstChild("Allies")
-        and main.Allies:FindFirstChild("Container")
-        and main.Allies.Container:FindFirstChild("Allies")
-        and main.Allies.Container.Allies:FindFirstChild("ScrollingFrame")
-        and main.Allies.Container.Allies.ScrollingFrame:FindFirstChild("Frame")
-    if not frame then return false end
-    return frame:FindFirstChild(plr.Name) ~= nil
-end
-
-local function SA_IsEnemy(plr)
-    if not plr or plr == localPlayer then return false end
-    if SA_IsAlly(plr) then return false end
-    local myTeam = localPlayer.Team
-    local tgtTeam = plr.Team
-    if myTeam and tgtTeam
-    and myTeam.Name == "Marines" and tgtTeam.Name == "Marines" then
-        return false
-    end
-    return true
-end
-
-local function SA_IsAlive(char)
-    if not char then return false end
-    local h = char:FindFirstChildOfClass("Humanoid")
-    return h ~= nil and h.Health > 0
-end
-
--- ----------------------------------------------------------------
--- 技能键追踪（与 VoidVIP 完全一致）
--- ----------------------------------------------------------------
-local SA_LastSkillKey = "Z"
-v10.InputBegan:Connect(function(inp)
-    if v10:GetFocusedTextBox() then return end
-    local n = inp.KeyCode.Name
-    if n=="Z" or n=="X" or n=="C" or n=="V" or n=="F" then
-        SA_LastSkillKey = n
-    end
-end)
-
-local function SA_IsSkillSelected(skillName)
-    local skills = tbl.SilentAimSkills
-    if not skills then return true end
-    if type(skills) == "table" then
-        if next(skills) == nil then return false end
-        if skills[skillName] ~= nil then
-            return skills[skillName] == true
-        end
-        for _, v in pairs(skills) do
-            if v == skillName then return true end
-        end
-        return false
-    end
-    return true
-end
-
-local function SA_IsCurrentSkillEnabled()
-    return SA_IsSkillSelected(SA_LastSkillKey)
-end
-
--- ----------------------------------------------------------------
--- FOV 原点
--- ----------------------------------------------------------------
-local function SA_GetFOVOrigin()
-    local mode = tbl.SilentAimFOVMode or "跟随鼠标"
-    if mode == "屏幕中心" then
-        local vp = v2.CurrentCamera.ViewportSize
-        return Vector2.new(vp.X/2, vp.Y/2)
-    end
-    local p = v10:GetMouseLocation()
-    if p.X <= 0 or p.Y <= 0 then
-        local vp = v2.CurrentCamera.ViewportSize
-        return Vector2.new(vp.X/2, vp.Y/2)
-    end
-    return p
-end
-
--- ----------------------------------------------------------------
--- 获取自瞄目标（完整移植 VoidVIP GetClosestTargetToMouse）
--- ----------------------------------------------------------------
-local currentSATarget = nil
-
-local function SA_GetTarget()
-    local method = tbl.SilentAimMethod or "鼠标最近的玩家"
-
-    -- 选择玩家模式
-    if method == "选择玩家" then
-        if not tbl.SilentAimTargetPlayers then return nil end
-        local selName = tbl.SilentAimSelectedPlayer
-        if not selName or selName == "" then return nil end
-        local plr = v3:FindFirstChild(selName)
-        if not plr or plr == localPlayer then return nil end
-        if tbl.SilentAimTeamCheck and not SA_IsEnemy(plr) then return nil end
-        if tbl.SilentAimExcludePVP and plr:GetAttribute("PvpDisabled") == true then return nil end
-        if tbl.SilentAimExcludeSafeZone and SA_IsInSafeZone(plr) then return nil end
-        local ch = plr.Character
-        if not SA_IsAlive(ch) then return nil end
-        return ch:FindFirstChild(tbl.SilentAimPart) or ch:FindFirstChild("HumanoidRootPart")
-    end
-
-    -- 距离最近模式
-    if method == "最近的玩家" then
-        local myChar = localPlayer.Character
-        local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
-        if not myRoot then return nil end
-        local best, bestD = nil, math.huge
-
-        local function checkNearest(char)
-            if not SA_IsAlive(char) then return end
-            local part = char:FindFirstChild(tbl.SilentAimPart) or char:FindFirstChild("HumanoidRootPart")
-            if not part then return end
-            local d = (part.Position - myRoot.Position).Magnitude
-            if d < bestD then bestD, best = d, part end
-        end
-
-        if tbl.SilentAimTargetPlayers then
-            for _, plr in ipairs(v3:GetPlayers()) do
-                if plr ~= localPlayer
-                and (not tbl.SilentAimTeamCheck or SA_IsEnemy(plr))
-                and not (tbl.SilentAimExcludePVP and plr:GetAttribute("PvpDisabled")==true)
-                and not (tbl.SilentAimExcludeSafeZone and SA_IsInSafeZone(plr)) then
-                    checkNearest(plr.Character)
-                end
-            end
-        end
-        if tbl.SilentAimTargetMobs then
-            for _, mob in ipairs(enemies:GetChildren()) do checkNearest(mob) end
-        end
-        return best
-    end
-
-    -- 鼠标最近（默认）
-    local origin = SA_GetFOVOrigin()
-    local best, bestD = nil, math.huge
-    local fov = tbl.SilentAimFOV or 100
-
-    local function check(char)
-        if not SA_IsAlive(char) then return end
-        local part = char:FindFirstChild(tbl.SilentAimPart) or char:FindFirstChild("HumanoidRootPart")
-        if not part then return end
-        local sp, onScreen = v2.CurrentCamera:WorldToViewportPoint(part.Position)
-        if onScreen then
-            local d = (Vector2.new(sp.X, sp.Y) - origin).Magnitude
-            if d <= fov and d < bestD then bestD, best = d, part end
-        end
-    end
-
-    if tbl.SilentAimTargetPlayers then
-        for _, plr in ipairs(v3:GetPlayers()) do
-            if plr ~= localPlayer
-            and (not tbl.SilentAimTeamCheck or SA_IsEnemy(plr))
-            and not (tbl.SilentAimExcludePVP and plr:GetAttribute("PvpDisabled")==true)
-            and not (tbl.SilentAimExcludeSafeZone and SA_IsInSafeZone(plr)) then
-                check(plr.Character)
-            end
-        end
-    end
-    if tbl.SilentAimTargetMobs then
-        for _, mob in ipairs(enemies:GetChildren()) do check(mob) end
-    end
-    return best
-end
-
--- ----------------------------------------------------------------
--- Drawing：FOV 圆圈（与 VoidVIP 完全一致）
--- ----------------------------------------------------------------
-local SA_FOVCircle = Drawing.new("Circle")
-SA_FOVCircle.Visible   = tbl.SilentAimShowFOV
-SA_FOVCircle.Color     = Color3.fromRGB(255, 0, 0)
-SA_FOVCircle.Radius    = tbl.SilentAimFOV or 100
-SA_FOVCircle.Thickness = tbl.SilentAimFOVThickness or 2
-SA_FOVCircle.Filled    = false
-
--- Drawing：锁定红线
-local SA_LockLine = Drawing.new("Line")
-SA_LockLine.Thickness    = 2
-SA_LockLine.Color        = Color3.fromRGB(255, 0, 0)
-SA_LockLine.Transparency = 1
-SA_LockLine.Visible      = false
-
--- Drawing：彩色动态锁定环（与 VoidVIP 完全一致）
-local SA_RING_BASE   = 26
-local SA_RING_GROW   = 30
-local SA_RING_PERIOD = 1.1
-local SA_RING_THICK  = 2
-local SA_RING_HUE    = 3.0
-
-local function SA_RingColor(hue)
-    local h = (hue % 1) * 6
-    local x = 1 - math.abs(h % 2 - 1)
-    local r, g, b
-    if h < 1 then      r,g,b = 1,x,0
-    elseif h < 2 then  r,g,b = x,1,0
-    elseif h < 3 then  r,g,b = 0,1,x
-    elseif h < 4 then  r,g,b = 0,x,1
-    elseif h < 5 then  r,g,b = x,0,1
-    else               r,g,b = 1,0,x end
-    return Color3.new(r, g, b)
-end
-
-local SA_Rings = {}
-for i = 1, 3 do
-    local ring = Drawing.new("Circle")
-    ring.Filled    = false
-    ring.Thickness = SA_RING_THICK
-    ring.Color     = SA_RingColor((i-1)/3)
-    ring.NumSides  = 60
-    ring.Visible   = false
-    SA_Rings[i] = ring
-end
-
-local function SA_HideRings()
-    for _, r in ipairs(SA_Rings) do
-        if r.Visible then r.Visible = false end
-    end
-end
-
-local function SA_UpdateRings(sp)
-    local t = os.clock()
-    local hueShift = t / SA_RING_HUE
-    for i, ring in ipairs(SA_Rings) do
-        local phase = ((t - (i-1)*SA_RING_PERIOD/#SA_Rings) % SA_RING_PERIOD) / SA_RING_PERIOD
-        ring.Position    = sp
-        ring.Radius      = SA_RING_BASE + SA_RING_GROW * phase
-        ring.Transparency = 1 - phase * 0.85
-        ring.Color       = SA_RingColor(hueShift + (i-1)/#SA_Rings)
-        ring.Visible     = true
-    end
-end
-
--- ----------------------------------------------------------------
--- RenderStepped：更新 FOV 圆圈 + 目标 + 锁定线
--- ----------------------------------------------------------------
-v6.RenderStepped:Connect(function()
-    -- FOV 圆圈位置更新
-    if tbl.SilentAimShowFOV then
-        SA_FOVCircle.Visible   = true
-        SA_FOVCircle.Radius    = tbl.SilentAimFOV or 100
-        SA_FOVCircle.Thickness = tbl.SilentAimFOVThickness or 2
-        SA_FOVCircle.Position  = SA_GetFOVOrigin()
-    else
-        SA_FOVCircle.Visible = false
-    end
-
-    -- 目标更新
-    if tbl.SilentAimM1R or tbl.SilentAimSkill then
-        currentSATarget = SA_GetTarget()
-    else
-        currentSATarget = nil
-    end
-
-    -- 锁定线 + 环
-    if tbl.SilentAimShowLine and currentSATarget then
-        local sp, onScreen = v2.CurrentCamera:WorldToViewportPoint(currentSATarget.Position)
-        if onScreen then
-            SA_LockLine.From    = SA_GetFOVOrigin()
-            SA_LockLine.To      = Vector2.new(sp.X, sp.Y)
-            SA_LockLine.Visible = true
-            SA_UpdateRings(Vector2.new(sp.X, sp.Y))
-        else
-            SA_LockLine.Visible = false
-            SA_HideRings()
-        end
-    else
-        SA_LockLine.Visible = false
-        SA_HideRings()
-    end
-end)
-
--- ----------------------------------------------------------------
--- fn13()：替换 QuantumOnyx 原有逻辑
--- 保持相同函数签名，供现有 __namecall hook 调用
--- 优先返回自瞄目标，否则回退到 QuantumOnyx 原有的
--- position / humanoidRootPart2 / fn12 逻辑
--- ----------------------------------------------------------------
-local function fn13()
-    -- 自瞄目标（M1R 或技能自瞄激活时）
-    if (tbl.SilentAimM1R or tbl.SilentAimSkill) and currentSATarget and SA_IsCurrentSkillEnabled() then
-        local part = currentSATarget
-        if part and part.Parent and part:IsDescendantOf(v2) then
-            local model = part:IsA("Model") and part or part.Parent
-            local hum = model and model:FindFirstChildOfClass("Humanoid")
-            if not hum or hum.Health > 0 then
-                if part:IsA("BasePart") then return part.Position end
-                if part:IsA("Model") then
-                    local hrp = part:FindFirstChild("HumanoidRootPart")
-                        or part:FindFirstChild("Head")
-                        or part.PrimaryPart
-                    if hrp then return hrp.Position end
-                end
-            end
-        end
-        currentSATarget = nil
-    end
-
-    -- QuantumOnyx 原有逻辑（humanoidRootPart2 / position / fn12）
-    if humanoidRootPart2 then
-        if typeof(humanoidRootPart2) == "Instance" then
-            if humanoidRootPart2.Parent and humanoidRootPart2:IsDescendantOf(v2) then
-                local isModel = humanoidRootPart2:IsA("Model") and humanoidRootPart2
-                    or humanoidRootPart2.Parent
-                isModel = isModel and isModel:FindFirstChildOfClass("Humanoid")
-                if not isModel or isModel.Health > 0 then
-                    if humanoidRootPart2:IsA("BasePart") then
-                        return humanoidRootPart2.Position
-                    end
-                    if humanoidRootPart2:IsA("Model") then
-                        local h3 = humanoidRootPart2:FindFirstChild("HumanoidRootPart")
-                            or humanoidRootPart2:FindFirstChild("Head")
-                            or humanoidRootPart2.PrimaryPart
-                        if h3 then return h3.Position end
-                    end
-                else
-                    humanoidRootPart2 = nil
-                end
-            else
-                humanoidRootPart2 = nil
-            end
-        elseif typeof(humanoidRootPart2) == "Vector3" then
-            return humanoidRootPart2
-        end
-    end
-
-    if position then
-        if typeof(position) == "Instance" then
-            if position.Parent and position:IsDescendantOf(v2) then
-                local isModel = position:IsA("Model") and position or position.Parent
-                isModel = isModel and isModel:FindFirstChildOfClass("Humanoid")
-                if not isModel or isModel.Health > 0 then
-                    if position:IsA("BasePart") then return position.Position end
-                    if position:IsA("Model") then
-                        local h3 = position:FindFirstChild("HumanoidRootPart")
-                            or position:FindFirstChild("Head")
-                            or position.PrimaryPart
-                        if h3 then return h3.Position end
-                    end
-                else
-                    position = nil
-                end
-            else
-                position = nil
-            end
-        else
-            if typeof(position) == "Vector3" then return position end
-            if typeof(position) == "CFrame"  then return position.Position end
-        end
-    end
-
-    -- QuantumOnyx 内置 Aimbot 回退
-    local enableAimbot = tbl and (tbl.EnableAimbot or tbl.Aimbot)
-    if enableAimbot and fn12 then
-        local v20 = fn12()
-        if v20 and v20.Character and v20.Character:IsDescendantOf(v2) then
-            local ch2 = v20.Character
-            local hum2 = ch2:FindFirstChildOfClass("Humanoid")
-            if not hum2 or hum2.Health > 0 then
-                local h3 = ch2:FindFirstChild("HumanoidRootPart")
-                    or ch2:FindFirstChild("Head")
-                    or ch2.PrimaryPart
-                if h3 then return h3.Position end
-            end
-        end
-    end
-
-    return nil
-end
-
--- ----------------------------------------------------------------
--- __namecall hook（保留 QuantumOnyx 完整结构，fn13 已替换）
--- ----------------------------------------------------------------
-local v20 = getrawmetatable(game)
-local namecall = v20.__namecall
-setreadonly(v20, false)
-
-v20.__namecall = newcclosure(function(arg, ...)
-    local v21 = table.pack(...)
-    local v22 = getnamecallmethod()
-    local tbl8 = { ... }
-
-    if not checkcaller() and (v22 == "FireServer" or v22 == "InvokeServer") then
-        local v23 = fn13()
-        if v23 and typeof(tbl8[1]) ~= "boolean" then
-            for i = 1, math.min(6, #tbl8) do
-                local v24 = tbl8[i]
-                if typeof(v24) == "Vector3" then
-                    tbl8[i] = v23
-                    return namecall(arg, unpack(tbl8))
-                end
-                if typeof(v24) == "CFrame" then
-                    tbl8[i] = CFrame.new(v24.Position, v23)
-                    return namecall(arg, unpack(tbl8))
-                end
-            end
-        end
-    end
-
-    return namecall(arg, table.unpack(v21, 1, v21.n))
-end)
-
-setreadonly(v20, true)
-
--- ----------------------------------------------------------------
--- M1-R 自瞄：hook mouse __index（与 VoidVIP 完全一致）
--- ----------------------------------------------------------------
-local SA_Mouse = localPlayer:GetMouse()
-local SA_OldIndex
-pcall(function()
-    SA_OldIndex = hookmetamethod(game, "__index", function(self, key)
-        if not tbl.SilentAimM1R or self ~= SA_Mouse then
-            return SA_OldIndex(self, key)
-        end
-        if not currentSATarget or not SA_IsCurrentSkillEnabled() or checkcaller() then
-            return SA_OldIndex(self, key)
-        end
-        local tp = currentSATarget.Position
-        local cp = v2.CurrentCamera.CFrame.Position
-        if key == "Hit"       then return CFrame.new(tp)
-        elseif key == "Target"    then return currentSATarget
-        elseif key == "UnitRay"   then return Ray.new(cp, (tp-cp).Unit)
-        elseif key == "Origin"    then return cp
-        elseif key == "Direction" then return (tp-cp).Unit
-        end
-        return SA_OldIndex(self, key)
-    end)
-end)
-
--- ----------------------------------------------------------------
--- 暴露自瞄控制接口（供 UI 回调使用）
--- ----------------------------------------------------------------
-tbl6.SilentAim = {
-    GetTarget      = function() return currentSATarget end,
-    FOVCircle      = SA_FOVCircle,
-    LockLine       = SA_LockLine,
-    SetFOV         = function(v) tbl.SilentAimFOV = v; SA_FOVCircle.Radius = v end,
-    SetShowFOV     = function(v) tbl.SilentAimShowFOV = v; SA_FOVCircle.Visible = v end,
-    SetFOVMode     = function(v) tbl.SilentAimFOVMode = v end,
-    SetFOVColor    = function(v) SA_FOVCircle.Color = v end,
-    SetThickness   = function(v) tbl.SilentAimFOVThickness = v; SA_FOVCircle.Thickness = v end,
-}
-	v20.__namecall = newcclosure(function(arg, ...)
-		local v21 = table.pack(...)
-		local v22 = getnamecallmethod()
-		local tbl8 = { ... }
-
-		if not checkcaller() and (v22 == "FireServer" or v22 == "InvokeServer") then
-			local v23 = fn13()
-
-			if v23 and typeof(tbl8[1]) ~= "boolean" then
-				for i = 1, math.min(6, #tbl8) do
-					local v24 = tbl8[i]
-					if typeof(v24) == "Vector3" then
-						tbl8[i] = v23
-						return namecall(arg, unpack(tbl8))
-					end
-
-					if typeof(v24) == "CFrame" then
-						tbl8[i] = CFrame.new(v24.Position, v23)
-						return namecall(arg, unpack(tbl8))
-					end
-				end
-			end
-		end
-
-		return namecall(arg, table.unpack(v21, 1, v21.n))
-	end)
-
 	NPCPos = function(arg, arg2)
 		local n = level and level.Value or 1
 
@@ -6262,6 +5700,480 @@ tbl6.SilentAim = {
 
 	tbl6.SubFunction = fn26()
 	local subFunction = tbl6.SubFunction
+-- ================================================================
+-- [VoidVIP Silent Aim] 完整移植
+-- ================================================================
+local name = nil
+local v19 = nil
+local fn12 = nil
+local position = nil
+local humanoidRootPart2 = nil
+
+local SA_DEFAULTS = {
+    SilentAimM1R             = false,
+    SilentAimSkill           = false,
+    SilentAimSkills          = {"Z","X","C","V","F"},
+    SilentAimShowFOV         = false,
+    SilentAimFOV             = 100,
+    SilentAimFOVMode         = "跟随鼠标",
+    SilentAimFOVThickness    = 2,
+    SilentAimPart            = "Head",
+    SilentAimTargetPlayers   = false,
+    SilentAimTargetMobs      = false,
+    SilentAimShowLine        = false,
+    SilentAimTeamCheck       = false,
+    SilentAimExcludePVP      = false,
+    SilentAimExcludeSafeZone = false,
+    SilentAimMethod          = "鼠标最近的玩家",
+    SilentAimSelectedPlayer  = "",
+}
+for k, v in pairs(SA_DEFAULTS) do
+    if tbl[k] == nil then tbl[k] = v end
+end
+
+local SA_SafeZones = {
+    Sea1 = {
+        {pos=Vector3.new(-3000,250,2057),   r=700},
+        {pos=Vector3.new(1101,16,1446),     r=400},
+    },
+    Sea2 = {
+        {pos=Vector3.new(-12,29,2840),      r=200},
+        {pos=Vector3.new(-376,149,307),     r=150},
+        {pos=Vector3.new(-6437,306,-4730),  r=150},
+    },
+    Sea3 = {
+        {pos=Vector3.new(-338,21,5539),     r=200},
+        {pos=Vector3.new(-12550,337,-7506), r=400},
+        {pos=Vector3.new(-5046,315,-2993),  r=300},
+        {pos=Vector3.new(-16228,9,443),     r=300},
+        {pos=Vector3.new(28695,14959,-81),  r=10000},
+        {pos=Vector3.new(9637,-1989,9618),  r=10000},
+    },
+}
+
+local function SA_GetSafeZones()
+    if flag  then return SA_SafeZones.Sea1 end
+    if flag2 then return SA_SafeZones.Sea2 end
+    if flag3 then return SA_SafeZones.Sea3 end
+    return nil
+end
+
+local function SA_IsInSafeZone(plr)
+    if not plr or not plr.Character then return false end
+    if plr:GetAttribute("SafeZone")   == true then return true end
+    if plr:GetAttribute("InSafeZone") == true then return true end
+    local hrp = plr.Character:FindFirstChild("HumanoidRootPart")
+    if not hrp then return false end
+    local zones = SA_GetSafeZones()
+    if not zones then return false end
+    for _, z in ipairs(zones) do
+        if (hrp.Position - z.pos).Magnitude <= z.r then return true end
+    end
+    return false
+end
+
+local function SA_IsAlly(plr)
+    local main = localPlayer:FindFirstChild("PlayerGui")
+        and localPlayer.PlayerGui:FindFirstChild("Main")
+    local frame = main
+        and main:FindFirstChild("Allies")
+        and main.Allies:FindFirstChild("Container")
+        and main.Allies.Container:FindFirstChild("Allies")
+        and main.Allies.Container.Allies:FindFirstChild("ScrollingFrame")
+        and main.Allies.Container.Allies.ScrollingFrame:FindFirstChild("Frame")
+    if not frame then return false end
+    return frame:FindFirstChild(plr.Name) ~= nil
+end
+
+local function SA_IsEnemy(plr)
+    if not plr or plr == localPlayer then return false end
+    if SA_IsAlly(plr) then return false end
+    local myTeam  = localPlayer.Team
+    local tgtTeam = plr.Team
+    if myTeam and tgtTeam
+    and myTeam.Name == "Marines" and tgtTeam.Name == "Marines" then
+        return false
+    end
+    return true
+end
+
+local function SA_IsAlive(char)
+    if not char then return false end
+    local h = char:FindFirstChildOfClass("Humanoid")
+    return h ~= nil and h.Health > 0
+end
+
+local SA_LastSkillKey = "Z"
+v10.InputBegan:Connect(function(inp)
+    if v10:GetFocusedTextBox() then return end
+    local n = inp.KeyCode.Name
+    if n=="Z" or n=="X" or n=="C" or n=="V" or n=="F" then
+        SA_LastSkillKey = n
+    end
+end)
+
+local function SA_IsCurrentSkillEnabled()
+    local skills = tbl.SilentAimSkills
+    if not skills then return true end
+    if type(skills) == "table" then
+        if next(skills) == nil then return false end
+        if skills[SA_LastSkillKey] ~= nil then
+            return skills[SA_LastSkillKey] == true
+        end
+        for _, v in pairs(skills) do
+            if v == SA_LastSkillKey then return true end
+        end
+        return false
+    end
+    return true
+end
+
+local function SA_GetFOVOrigin()
+    if tbl.SilentAimFOVMode == "屏幕中心" then
+        local vp = v2.CurrentCamera.ViewportSize
+        return Vector2.new(vp.X/2, vp.Y/2)
+    end
+    local p = v10:GetMouseLocation()
+    if p.X <= 0 or p.Y <= 0 then
+        local vp = v2.CurrentCamera.ViewportSize
+        return Vector2.new(vp.X/2, vp.Y/2)
+    end
+    return p
+end
+
+local currentSATarget = nil
+
+local function SA_GetTarget()
+    local method = tbl.SilentAimMethod or "鼠标最近的玩家"
+
+    if method == "选择玩家" then
+        if not tbl.SilentAimTargetPlayers then return nil end
+        local selName = tbl.SilentAimSelectedPlayer
+        if not selName or selName == "" then return nil end
+        local plr = v3:FindFirstChild(selName)
+        if not plr or plr == localPlayer then return nil end
+        if tbl.SilentAimTeamCheck and not SA_IsEnemy(plr) then return nil end
+        if tbl.SilentAimExcludePVP and plr:GetAttribute("PvpDisabled") == true then return nil end
+        if tbl.SilentAimExcludeSafeZone and SA_IsInSafeZone(plr) then return nil end
+        local ch = plr.Character
+        if not SA_IsAlive(ch) then return nil end
+        return ch:FindFirstChild(tbl.SilentAimPart) or ch:FindFirstChild("HumanoidRootPart")
+    end
+
+    if method == "最近的玩家" then
+        local myChar = localPlayer.Character
+        local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
+        if not myRoot then return nil end
+        local best, bestD = nil, math.huge
+
+        local function checkNearest(char)
+            if not SA_IsAlive(char) then return end
+            local part = char:FindFirstChild(tbl.SilentAimPart) or char:FindFirstChild("HumanoidRootPart")
+            if not part then return end
+            local d = (part.Position - myRoot.Position).Magnitude
+            if d < bestD then bestD, best = d, part end
+        end
+
+        if tbl.SilentAimTargetPlayers then
+            for _, plr in ipairs(v3:GetPlayers()) do
+                if plr ~= localPlayer
+                and (not tbl.SilentAimTeamCheck or SA_IsEnemy(plr))
+                and not (tbl.SilentAimExcludePVP and plr:GetAttribute("PvpDisabled")==true)
+                and not (tbl.SilentAimExcludeSafeZone and SA_IsInSafeZone(plr)) then
+                    checkNearest(plr.Character)
+                end
+            end
+        end
+        if tbl.SilentAimTargetMobs then
+            for _, mob in ipairs(enemies:GetChildren()) do checkNearest(mob) end
+        end
+        return best
+    end
+
+    local origin = SA_GetFOVOrigin()
+    local best, bestD = nil, math.huge
+    local fov = tbl.SilentAimFOV or 100
+
+    local function check(char)
+        if not SA_IsAlive(char) then return end
+        local part = char:FindFirstChild(tbl.SilentAimPart) or char:FindFirstChild("HumanoidRootPart")
+        if not part then return end
+        local sp, onScreen = v2.CurrentCamera:WorldToViewportPoint(part.Position)
+        if onScreen then
+            local d = (Vector2.new(sp.X, sp.Y) - origin).Magnitude
+            if d <= fov and d < bestD then bestD, best = d, part end
+        end
+    end
+
+    if tbl.SilentAimTargetPlayers then
+        for _, plr in ipairs(v3:GetPlayers()) do
+            if plr ~= localPlayer
+            and (not tbl.SilentAimTeamCheck or SA_IsEnemy(plr))
+            and not (tbl.SilentAimExcludePVP and plr:GetAttribute("PvpDisabled")==true)
+            and not (tbl.SilentAimExcludeSafeZone and SA_IsInSafeZone(plr)) then
+                check(plr.Character)
+            end
+        end
+    end
+    if tbl.SilentAimTargetMobs then
+        for _, mob in ipairs(enemies:GetChildren()) do check(mob) end
+    end
+    return best
+end
+
+local SA_FOVCircle = Drawing.new("Circle")
+SA_FOVCircle.Visible   = false
+SA_FOVCircle.Color     = Color3.fromRGB(255, 0, 0)
+SA_FOVCircle.Radius    = 100
+SA_FOVCircle.Thickness = 2
+SA_FOVCircle.Filled    = false
+
+local SA_LockLine = Drawing.new("Line")
+SA_LockLine.Thickness    = 2
+SA_LockLine.Color        = Color3.fromRGB(255, 0, 0)
+SA_LockLine.Transparency = 1
+SA_LockLine.Visible      = false
+
+local SA_RING_BASE   = 26
+local SA_RING_GROW   = 30
+local SA_RING_PERIOD = 1.1
+local SA_RING_HUE    = 3.0
+
+local function SA_RingColor(hue)
+    local h = (hue % 1) * 6
+    local x = 1 - math.abs(h % 2 - 1)
+    local r, g, b
+    if h < 1 then      r,g,b = 1,x,0
+    elseif h < 2 then  r,g,b = x,1,0
+    elseif h < 3 then  r,g,b = 0,1,x
+    elseif h < 4 then  r,g,b = 0,x,1
+    elseif h < 5 then  r,g,b = x,0,1
+    else               r,g,b = 1,0,x end
+    return Color3.new(r, g, b)
+end
+
+local SA_Rings = {}
+for i = 1, 3 do
+    local ring = Drawing.new("Circle")
+    ring.Filled    = false
+    ring.Thickness = 2
+    ring.Color     = SA_RingColor((i-1)/3)
+    ring.NumSides  = 60
+    ring.Visible   = false
+    SA_Rings[i] = ring
+end
+
+local function SA_HideRings()
+    for _, r in ipairs(SA_Rings) do
+        if r.Visible then r.Visible = false end
+    end
+end
+
+local function SA_UpdateRings(sp)
+    local t = os.clock()
+    for i, ring in ipairs(SA_Rings) do
+        local phase = ((t - (i-1)*SA_RING_PERIOD/#SA_Rings) % SA_RING_PERIOD) / SA_RING_PERIOD
+        ring.Position     = sp
+        ring.Radius       = SA_RING_BASE + SA_RING_GROW * phase
+        ring.Transparency = 1 - phase * 0.85
+        ring.Color        = SA_RingColor(t/SA_RING_HUE + (i-1)/#SA_Rings)
+        ring.Visible      = true
+    end
+end
+
+v6.RenderStepped:Connect(function()
+    if tbl.SilentAimShowFOV then
+        SA_FOVCircle.Visible   = true
+        SA_FOVCircle.Radius    = tbl.SilentAimFOV or 100
+        SA_FOVCircle.Thickness = tbl.SilentAimFOVThickness or 2
+        SA_FOVCircle.Position  = SA_GetFOVOrigin()
+    else
+        SA_FOVCircle.Visible = false
+    end
+
+    if tbl.SilentAimM1R or tbl.SilentAimSkill then
+        currentSATarget = SA_GetTarget()
+    else
+        currentSATarget = nil
+    end
+
+    if tbl.SilentAimShowLine and currentSATarget then
+        local sp, onScreen = v2.CurrentCamera:WorldToViewportPoint(currentSATarget.Position)
+        if onScreen then
+            SA_LockLine.From    = SA_GetFOVOrigin()
+            SA_LockLine.To      = Vector2.new(sp.X, sp.Y)
+            SA_LockLine.Visible = true
+            SA_UpdateRings(Vector2.new(sp.X, sp.Y))
+        else
+            SA_LockLine.Visible = false
+            SA_HideRings()
+        end
+    else
+        SA_LockLine.Visible = false
+        SA_HideRings()
+    end
+end)
+
+tbl6.SilentAim = {
+    GetTarget    = function() return currentSATarget end,
+    FOVCircle    = SA_FOVCircle,
+    LockLine     = SA_LockLine,
+    SetFOV       = function(v) tbl.SilentAimFOV = v; SA_FOVCircle.Radius = v end,
+    SetShowFOV   = function(v) tbl.SilentAimShowFOV = v; SA_FOVCircle.Visible = v end,
+    SetFOVMode   = function(v) tbl.SilentAimFOVMode = v end,
+    SetFOVColor  = function(v) SA_FOVCircle.Color = v end,
+    SetThickness = function(v) tbl.SilentAimFOVThickness = v; SA_FOVCircle.Thickness = v end,
+}
+	local lua4 = lua3 or fn5("dev/testers.lua")
+
+	tbl6.SendNotify = function(arg, arg2, arg3, arg4, arg5, arg6)
+		pcall(function()
+			if lua4 and lua4.Notification and lua4.Notification.Notify then
+				lua4.Notification:Notify({ Title = arg2, Description = arg3, Buttons = arg5, Id = arg6 }, { Time = arg4 or 5 })
+			end
+		end)
+	end
+
+		-- ---- fn13：自瞄目标位置提供函数 --------------------------------
+local function fn13()
+    if (tbl.SilentAimM1R or tbl.SilentAimSkill)
+    and currentSATarget and SA_IsCurrentSkillEnabled() then
+        local part = currentSATarget
+        if part and part.Parent and part:IsDescendantOf(v2) then
+            local model = part:IsA("Model") and part or part.Parent
+            local hum = model and model:FindFirstChildOfClass("Humanoid")
+            if not hum or hum.Health > 0 then
+                if part:IsA("BasePart") then return part.Position end
+                if part:IsA("Model") then
+                    local hrp = part:FindFirstChild("HumanoidRootPart")
+                        or part:FindFirstChild("Head")
+                        or part.PrimaryPart
+                    if hrp then return hrp.Position end
+                end
+            end
+        end
+        currentSATarget = nil
+    end
+
+    if humanoidRootPart2 then
+        if typeof(humanoidRootPart2) == "Instance" then
+            if humanoidRootPart2.Parent and humanoidRootPart2:IsDescendantOf(v2) then
+                local isModel = humanoidRootPart2:IsA("Model") and humanoidRootPart2 or humanoidRootPart2.Parent
+                isModel = isModel and isModel:FindFirstChildOfClass("Humanoid")
+                if not isModel or isModel.Health > 0 then
+                    if humanoidRootPart2:IsA("BasePart") then return humanoidRootPart2.Position end
+                    if humanoidRootPart2:IsA("Model") then
+                        local h3 = humanoidRootPart2:FindFirstChild("HumanoidRootPart")
+                            or humanoidRootPart2:FindFirstChild("Head")
+                            or humanoidRootPart2.PrimaryPart
+                        if h3 then return h3.Position end
+                    end
+                else
+                    humanoidRootPart2 = nil
+                end
+            else
+                humanoidRootPart2 = nil
+            end
+        elseif typeof(humanoidRootPart2) == "Vector3" then
+            return humanoidRootPart2
+        end
+    end
+
+    if position then
+        if typeof(position) == "Instance" then
+            if position.Parent and position:IsDescendantOf(v2) then
+                local isModel = position:IsA("Model") and position or position.Parent
+                isModel = isModel and isModel:FindFirstChildOfClass("Humanoid")
+                if not isModel or isModel.Health > 0 then
+                    if position:IsA("BasePart") then return position.Position end
+                    if position:IsA("Model") then
+                        local h3 = position:FindFirstChild("HumanoidRootPart")
+                            or position:FindFirstChild("Head")
+                            or position.PrimaryPart
+                        if h3 then return h3.Position end
+                    end
+                else
+                    position = nil
+                end
+            else
+                position = nil
+            end
+        else
+            if typeof(position) == "Vector3" then return position end
+            if typeof(position) == "CFrame"  then return position.Position end
+        end
+    end
+
+    if (tbl.EnableAimbot or tbl.Aimbot) and fn12 then
+        local v20 = fn12()
+        if v20 and v20.Character and v20.Character:IsDescendantOf(v2) then
+            local ch2 = v20.Character
+            local hum2 = ch2:FindFirstChildOfClass("Humanoid")
+            if not hum2 or hum2.Health > 0 then
+                local h3 = ch2:FindFirstChild("HumanoidRootPart")
+                    or ch2:FindFirstChild("Head")
+                    or ch2.PrimaryPart
+                if h3 then return h3.Position end
+            end
+        end
+    end
+
+    return nil
+end
+
+-- ---- __namecall hook -------------------------------------------
+local v20 = getrawmetatable(game)
+local namecall = v20.__namecall
+setreadonly(v20, false)
+
+v20.__namecall = newcclosure(function(arg, ...)
+    local v21 = table.pack(...)
+    local v22 = getnamecallmethod()
+    local tbl8 = { ... }
+
+    if not checkcaller() and (v22 == "FireServer" or v22 == "InvokeServer") then
+        local v23 = fn13()
+        if v23 and typeof(tbl8[1]) ~= "boolean" then
+            for i = 1, math.min(6, #tbl8) do
+                local v24 = tbl8[i]
+                if typeof(v24) == "Vector3" then
+                    tbl8[i] = v23
+                    return namecall(arg, unpack(tbl8))
+                end
+                if typeof(v24) == "CFrame" then
+                    tbl8[i] = CFrame.new(v24.Position, v23)
+                    return namecall(arg, unpack(tbl8))
+                end
+            end
+        end
+    end
+
+    return namecall(arg, table.unpack(v21, 1, v21.n))
+end)
+
+setreadonly(v20, true)
+
+-- ---- M1-R 鼠标 hook -------------------------------------------
+local SA_Mouse = localPlayer:GetMouse()
+local SA_OldIndex
+pcall(function()
+    SA_OldIndex = hookmetamethod(game, "__index", function(self, key)
+        if not tbl.SilentAimM1R or self ~= SA_Mouse
+        or not currentSATarget or not SA_IsCurrentSkillEnabled() or checkcaller() then
+            return SA_OldIndex(self, key)
+        end
+        local tp = currentSATarget.Position
+        local cp = v2.CurrentCamera.CFrame.Position
+        if key == "Hit"       then return CFrame.new(tp)
+        elseif key == "Target"    then return currentSATarget
+        elseif key == "UnitRay"   then return Ray.new(cp, (tp-cp).Unit)
+        elseif key == "Origin"    then return cp
+        elseif key == "Direction" then return (tp-cp).Unit
+        end
+        return SA_OldIndex(self, key)
+    end)
+end)
+
 	tbl6.Functions = tbl6.Functions or {}
 	tbl6.Loops = tbl6.Loops or {}
 	tbl6.FunctionList = tbl6.FunctionList or {}
@@ -8427,107 +8339,86 @@ tbl6.SilentAim = {
 			tbl16:CreateToggle(v32, "Start Bring", "BringMonster", true, { global = true, save = true })
 			tbl16:CreateDropdown(v32, "Attack Method", "FastSettings", "Fast Attack", { "Fast Attack", "Legit Attack" }, { global = true })
 			tbl16:CreateSlider(v32, "Fast Attack Delay", "FastAttackDelay", 0, 1, 0, { global = true, step = 0.01 })
-			tbl16:CreateToggle(v32, "Fast Attack", "AutoAttack", true, { global = true, save = true })
+						tbl16:CreateToggle(v32, "Fast Attack", "AutoAttack", true, { global = true, save = true })
+
+			-- ======== 飞行控制 (VoidVIP) ========
+			tbl16:CreateToggle(v32, "开启飞行面板", "VoidFly", false, {
+				global = true, save = true,
+				callback = function(v)
+					tbl.VoidFly = v
+					local fn = tbl6.Functions and tbl6.Functions["VoidFly"]
+					if fn then
+						if v then fn.Start() else fn.Stop() end
+					end
+				end,
+			})
+			tbl16:CreateSlider(v32, "飞行速度", "FlySpeed", 1, 1000, 350, {
+				global = true, save = true,
+			})
+
+			-- ======== 自瞄控制 (VoidVIP) ========
+			tbl16:CreateToggle(v32, "M1 R 自瞄", "SilentAimM1R", false, { global = true, save = true })
+			tbl16:CreateToggle(v32, "技能自瞄", "SilentAimSkill", false, { global = true, save = true })
+			tbl16:CreateToggle(v32, "显示 FOV 圆圈", "SilentAimShowFOV", false, {
+				global = true, save = true,
+				callback = function(v)
+					if tbl6.SilentAim then tbl6.SilentAim.SetShowFOV(v) end
+				end,
+			})
+			tbl16:CreateSlider(v32, "FOV 半径", "SilentAimFOV", 10, 1500, 100, {
+				global = true, save = true,
+				callback = function(v)
+					if tbl6.SilentAim then tbl6.SilentAim.SetFOV(v) end
+				end,
+			})
+			tbl16:CreateSlider(v32, "FOV 粗细", "SilentAimFOVThickness", 1, 8, 2, {
+				global = true, save = true,
+				callback = function(v)
+					if tbl6.SilentAim then tbl6.SilentAim.SetThickness(v) end
+				end,
+			})
+			tbl16:CreateDropdown(v32, "FOV 位置", "SilentAimFOVMode",
+				"跟随鼠标", {"跟随鼠标", "屏幕中心"}, {
+				global = true, save = true,
+				callback = function(v)
+					if tbl6.SilentAim then tbl6.SilentAim.SetFOVMode(v) end
+				end,
+			})
+			tbl16:CreateDropdown(v32, "自瞄方法", "SilentAimMethod",
+				"鼠标最近的玩家",
+				{"鼠标最近的玩家", "最近的玩家", "选择玩家"},
+				{ global = true, save = true })
+			tbl16:CreateDropdown(v32, "瞄准部位", "SilentAimPart",
+				"Head",
+				{"HumanoidRootPart", "Head", "UpperTorso", "LowerTorso"},
+				{ global = true, save = true })
+			tbl16:CreateDropdown(v32, "技能键", "SilentAimSkills",
+				"Z", {"Z", "X", "C", "V", "F"}, { global = true, save = true }, true)
+			tbl16:CreateToggle(v32, "瞄准玩家",      "SilentAimTargetPlayers",   false, { global = true, save = true })
+			tbl16:CreateToggle(v32, "瞄准 NPC",      "SilentAimTargetMobs",      false, { global = true, save = true })
+			tbl16:CreateToggle(v32, "团队检测",      "SilentAimTeamCheck",       false, { global = true, save = true })
+			tbl16:CreateToggle(v32, "排除未开 PvP",  "SilentAimExcludePVP",      false, { global = true, save = true })
+			tbl16:CreateToggle(v32, "排除安全区",    "SilentAimExcludeSafeZone", false, { global = true, save = true })
+			tbl16:CreateToggle(v32, "显示锁定红线",  "SilentAimShowLine",        false, { global = true, save = true })
+			do
+				local function SA_GetPlayerList()
+					local list = {}
+					for _, p in ipairs(v3:GetPlayers()) do
+						if p ~= localPlayer then table.insert(list, p.Name) end
+					end
+					return list
+				end
+				local saPlayerDrop = tbl16:CreateDropdown(v32, "选择瞄准玩家",
+					"SilentAimSelectedPlayer", "", SA_GetPlayerList(),
+					{ global = true, save = false })
+				v32:addButton("刷新玩家列表", function()
+					if saPlayerDrop and saPlayerDrop.Refresh then
+						saPlayerDrop:Refresh(SA_GetPlayerList())
+					end
+				end)
+			end
+
 			tbl16:CreateToggle(v32, "Quantum Attack", "QuantumAttack", false, { global = true })
-                                    -- ======================================================
-            -- [VoidVIP] 飞行控制
-            -- ======================================================
-            local flySection = tbl15.Misc:addSection()
-            local flyMenu = flySection:addMenu("飞行 (VoidVIP)")
-
-            tbl16:CreateToggle(flyMenu, "开启飞行面板", "VoidFly", false, {
-                global = true,
-                save   = true,
-                callback = function(v)
-                    tbl.VoidFly = v
-                    local fn = tbl6.Functions and tbl6.Functions["VoidFly"]
-                    if fn then
-                        if v then fn.Start() else fn.Stop() end
-                    end
-                end,
-            })
-            tbl16:CreateSlider(flyMenu, "飞行速度", "FlySpeed", 1, 1000, 350, {
-                global = true,
-                save   = true,
-                callback = function(v)
-                    tbl.FlySpeed = v
-                    -- flySpeed 变量由面板实时读取 tbl.FlySpeed，无需额外操作
-                end,
-            })
-
-            -- ======================================================
-            -- [VoidVIP] 自瞄控制
-            -- ======================================================
-            local saSection = tbl15.Misc:addSection()
-            local saFOVMenu = saSection:addMenu("自瞄 FOV (VoidVIP)")
-
-            tbl16:CreateToggle(saFOVMenu, "显示 FOV 范围", "SilentAimShowFOV", false, {
-                global = true, save = true,
-                callback = function(v)
-                    if tbl6.SilentAim then tbl6.SilentAim.SetShowFOV(v) end
-                end,
-            })
-            tbl16:CreateDropdown(saFOVMenu, "FOV 位置", "SilentAimFOVMode",
-                "跟随鼠标", {"跟随鼠标", "屏幕中心"}, {
-                global = true, save = true,
-                callback = function(v)
-                    if tbl6.SilentAim then tbl6.SilentAim.SetFOVMode(v) end
-                end,
-            })
-            tbl16:CreateSlider(saFOVMenu, "FOV 半径", "SilentAimFOV", 10, 1500, 100, {
-                global = true, save = true,
-                callback = function(v)
-                    if tbl6.SilentAim then tbl6.SilentAim.SetFOV(v) end
-                end,
-            })
-            tbl16:CreateSlider(saFOVMenu, "FOV 粗细", "SilentAimFOVThickness", 1, 8, 2, {
-                global = true, save = true,
-                callback = function(v)
-                    if tbl6.SilentAim then tbl6.SilentAim.SetThickness(v) end
-                end,
-            })
-
-            local saAimMenu = saSection:addMenu("自瞄设置 (VoidVIP)")
-
-            tbl16:CreateToggle(saAimMenu, "M1 R 自瞄",  "SilentAimM1R",   false, {global=true, save=true})
-            tbl16:CreateToggle(saAimMenu, "技能自瞄",   "SilentAimSkill", false, {global=true, save=true})
-            tbl16:CreateDropdown(saAimMenu, "自瞄方法", "SilentAimMethod",
-                "鼠标最近的玩家",
-                {"鼠标最近的玩家", "最近的玩家", "选择玩家"},
-                {global=true, save=true})
-            tbl16:CreateDropdown(saAimMenu, "瞄准部位", "SilentAimPart",
-                "Head",
-                {"HumanoidRootPart","Head","UpperTorso","LowerTorso"},
-                {global=true, save=true})
-            tbl16:CreateDropdown(saAimMenu, "指定技能键", "SilentAimSkills",
-                "Z", {"Z","X","C","V","F"},
-                {global=true, save=true}, true)
-            tbl16:CreateToggle(saAimMenu, "瞄准玩家",        "SilentAimTargetPlayers",   false, {global=true, save=true})
-            tbl16:CreateToggle(saAimMenu, "瞄准 NPC",        "SilentAimTargetMobs",      false, {global=true, save=true})
-            tbl16:CreateToggle(saAimMenu, "团队检测",        "SilentAimTeamCheck",       false, {global=true, save=true})
-            tbl16:CreateToggle(saAimMenu, "排除未开启 PvP",  "SilentAimExcludePVP",      false, {global=true, save=true})
-            tbl16:CreateToggle(saAimMenu, "排除安全区",      "SilentAimExcludeSafeZone", false, {global=true, save=true})
-            tbl16:CreateToggle(saAimMenu, "显示锁定红线",    "SilentAimShowLine",        false, {global=true, save=true})
-
-            local function SA_GetPlayerList()
-                local list = {}
-                for _, p in ipairs(v3:GetPlayers()) do
-                    if p ~= localPlayer then
-                        table.insert(list, p.Name)
-                    end
-                end
-                return list
-            end
-
-            local saPlayerDrop = tbl16:CreateDropdown(saAimMenu, "选择瞄准玩家",
-                "SilentAimSelectedPlayer", "", SA_GetPlayerList(),
-                {global=true, save=false})
-
-            saAimMenu:addButton("刷新玩家列表", function()
-                if saPlayerDrop and saPlayerDrop.Refresh then
-                    saPlayerDrop:Refresh(SA_GetPlayerList())
-                end
-            end)
 			tbl16:CreateToggle(v32, "Auto Attack Gun", "AutoAttackGun", true, { global = true, save = true })
 
 			tbl16:CreateDropdown(v32, "Dragonstorm Mode", "DragonstormMode", "Spread Damage", { "Spread Damage", "Single Damage" }, {
@@ -14638,6 +14529,230 @@ tbl6.SilentAim = {
 		end, flag2)
 	end
 
+-- ================================================================
+-- [VoidVIP Fly] 独立飞行模块
+-- ================================================================
+do
+    local FLY_MIN = 1
+    local FLY_MAX = 10000
+    local flySpeed = math.clamp(math.floor(tonumber(tbl.FlySpeed) or 350), FLY_MIN, FLY_MAX)
+    tbl.FlySpeed = flySpeed
+
+    local FlyOn, FlyLoopConn, FlyHoldConn = false, nil, nil
+    local FlyPanel, FlySpeedBox, FlyStartBtn, FlyControls = nil, nil, nil, nil
+    local flyAttachment, flyLv, flyAo = nil, nil, nil
+    local flyCharacter, flyHumanoid, flyRoot = nil, nil, nil
+    local flyLockedTracks, flyAnimateScript = {}, nil
+
+    local function FlyClamp(v)
+        return math.clamp(math.floor(tonumber(v) or flySpeed), FLY_MIN, FLY_MAX)
+    end
+    local function FlyGetControls()
+        if FlyControls then return FlyControls end
+        pcall(function()
+            FlyControls = require(localPlayer.PlayerScripts:WaitForChild("PlayerModule",5)):GetControls()
+        end)
+        return FlyControls
+    end
+    local function FlyStopHold()
+        if FlyHoldConn then FlyHoldConn:Disconnect(); FlyHoldConn = nil end
+    end
+    local function FlyClearPhysics()
+        if flyAttachment then flyAttachment:Destroy(); flyAttachment = nil end
+        flyLv, flyAo = nil, nil
+    end
+    local function FlyLockPose()
+        if not flyHumanoid or not flyCharacter then return end
+        flyAnimateScript = flyCharacter:FindFirstChild("Animate")
+        if flyAnimateScript then flyAnimateScript.Disabled = true end
+        flyLockedTracks = {}
+        for _, track in ipairs(flyHumanoid:GetPlayingAnimationTracks()) do
+            track:AdjustSpeed(0)
+            table.insert(flyLockedTracks, track)
+        end
+    end
+    local function FlyUnlockPose()
+        for _, track in ipairs(flyLockedTracks) do
+            pcall(function() track:AdjustSpeed(1) end)
+        end
+        flyLockedTracks = {}
+        if flyAnimateScript then
+            flyAnimateScript.Disabled = false; flyAnimateScript = nil
+        elseif flyCharacter then
+            local a = flyCharacter:FindFirstChild("Animate")
+            if a then a.Disabled = false end
+        end
+    end
+    local function FlyKeepPoseLocked()
+        if not FlyOn or not flyHumanoid then return end
+        for _, track in ipairs(flyHumanoid:GetPlayingAnimationTracks()) do
+            if track.Speed ~= 0 then track:AdjustSpeed(0) end
+        end
+    end
+    local function FlySetupPhysics()
+        flyCharacter = localPlayer.Character or localPlayer.CharacterAdded:Wait()
+        flyHumanoid  = flyCharacter:WaitForChild("Humanoid")
+        flyRoot      = flyCharacter:WaitForChild("HumanoidRootPart")
+        FlyClearPhysics()
+        if not FlyOn then return end
+        FlyLockPose()
+        flyHumanoid.PlatformStand = true
+        flyAttachment = Instance.new("Attachment", flyRoot)
+        flyLv = Instance.new("LinearVelocity", flyAttachment)
+        flyLv.MaxForce = 9e9
+        flyLv.VectorVelocity = Vector3.zero
+        flyLv.Attachment0 = flyAttachment
+        flyLv.RelativeTo = Enum.ActuatorRelativeTo.World
+        flyAo = Instance.new("AlignOrientation", flyAttachment)
+        flyAo.MaxTorque = 9e9
+        flyAo.Responsiveness = 200
+        flyAo.Mode = Enum.OrientationAlignmentMode.OneAttachment
+        flyAo.Attachment0 = flyAttachment
+    end
+    local function FlySyncBtn()
+        if FlyStartBtn then FlyStartBtn.Text = FlyOn and "停止" or "开始" end
+    end
+    local function FlySetSpeed(v)
+        flySpeed = FlyClamp(v)
+        tbl.FlySpeed = flySpeed
+        if FlySpeedBox then FlySpeedBox.Text = tostring(flySpeed) end
+    end
+    local function FlyBindLoop()
+        if FlyLoopConn then return end
+        local controls = FlyGetControls()
+        if not controls then return end
+        FlyLoopConn = v6.RenderStepped:Connect(function()
+            if not FlyOn or not flyRoot or not flyLv or not flyAo or not v2.CurrentCamera then return end
+            FlyKeepPoseLocked()
+            local cam = v2.CurrentCamera
+            local mv = controls:GetMoveVector()
+            local dir = Vector3.zero
+            if mv.Magnitude > 0 then
+                local raw = cam.CFrame.LookVector * -mv.Z + cam.CFrame.RightVector * mv.X
+                if raw.Magnitude > 0.001 then dir = raw.Unit end
+            end
+            if dir.Magnitude > 0 then
+                local vel = dir * (math.floor(flySpeed*1000)/1000)
+                flyLv.VectorVelocity = vel
+                flyRoot.AssemblyLinearVelocity = vel
+            else
+                flyLv.VectorVelocity = Vector3.zero
+                flyRoot.AssemblyLinearVelocity = Vector3.zero
+            end
+            flyAo.CFrame = cam.CFrame
+        end)
+    end
+    local function FlyStart()
+        if FlyOn then return end
+        FlyOn = true; tbl.Fly = true
+        FlySetupPhysics(); FlyBindLoop(); FlySyncBtn()
+    end
+    local function FlyStop()
+        if not FlyOn then return end
+        FlyOn = false; tbl.Fly = false
+        if FlyLoopConn then FlyLoopConn:Disconnect(); FlyLoopConn = nil end
+        if flyHumanoid then pcall(function() flyHumanoid.PlatformStand = false end) end
+        FlyClearPhysics(); FlyUnlockPose(); FlySyncBtn()
+    end
+    local function FlyDestroyPanel()
+        FlyStopHold()
+        if FlyPanel then FlyPanel:Destroy(); FlyPanel = nil end
+        FlySpeedBox = nil; FlyStartBtn = nil
+    end
+    local function FlyBuildPanel()
+        if FlyPanel then return end
+        local pg = localPlayer:WaitForChild("PlayerGui")
+        local ex = pg:FindFirstChild("VoidFly")
+        if ex then ex:Destroy() end
+        local sg = Instance.new("ScreenGui")
+        sg.Name = "VoidFly"; sg.ResetOnSpawn = false
+        sg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling; sg.Parent = pg
+        local f = Instance.new("Frame", sg)
+        f.BackgroundColor3 = Color3.fromRGB(163,255,137)
+        f.BorderColor3     = Color3.fromRGB(103,221,213)
+        f.Position = UDim2.new(0.1,0,0.38,0)
+        f.Size     = UDim2.new(0,190,0,57)
+        f.Active = true; f.Draggable = true
+        local function mkBtn(nm, pos, sz, bg, txt)
+            local b = Instance.new("TextButton", f)
+            b.Name = nm; b.Position = pos; b.Size = sz
+            b.BackgroundColor3 = bg; b.BorderSizePixel = 0
+            b.Font = Enum.Font.SourceSans; b.TextScaled = true
+            b.TextColor3 = Color3.fromRGB(0,0,0); b.Text = txt
+            return b
+        end
+        local uBtn = mkBtn("Up",    UDim2.new(0,0,0,0),         UDim2.new(0,44,0,28), Color3.fromRGB(79,255,152),  "加速")
+        local dBtn = mkBtn("Down",  UDim2.new(0,0,0.491,0),     UDim2.new(0,44,0,28), Color3.fromRGB(215,255,121), "减速")
+        local pBtn = mkBtn("Plus",  UDim2.new(0.231,0,0,0),     UDim2.new(0,45,0,28), Color3.fromRGB(133,145,255), "+5")
+        local nBtn = mkBtn("Minus", UDim2.new(0.231,0,0.491,0), UDim2.new(0,45,0,29), Color3.fromRGB(123,255,247), "-5")
+        local oBtn = mkBtn("OnOff", UDim2.new(0.702,0,0.491,0), UDim2.new(0,56,0,28), Color3.fromRGB(255,249,74),  "开始")
+        local cBtn = mkBtn("Close", UDim2.new(0,0,-1,27),       UDim2.new(0,45,0,28), Color3.fromRGB(225,25,0),    "关闭")
+        local hBtn = mkBtn("Hide",  UDim2.new(0,44,-1,27),      UDim2.new(0,45,0,28), Color3.fromRGB(192,150,230), "隐藏")
+        local h2Btn= mkBtn("Show",  UDim2.new(0,44,-1,57),      UDim2.new(0,45,0,28), Color3.fromRGB(192,150,230), "显示")
+        h2Btn.Visible = false
+        local sBox = Instance.new("TextBox", f)
+        sBox.Name = "speed"; sBox.Position = UDim2.new(0.468,0,0.491,0)
+        sBox.Size = UDim2.new(0,44,0,28); sBox.BackgroundColor3 = Color3.fromRGB(255,85,0)
+        sBox.BorderSizePixel = 0; sBox.Font = Enum.Font.SourceSans
+        sBox.TextScaled = true; sBox.TextColor3 = Color3.fromRGB(0,0,0)
+        sBox.Text = tostring(flySpeed); sBox.ClearTextOnFocus = false; sBox.TextEditable = true
+        local title = Instance.new("TextLabel", f)
+        title.Position = UDim2.new(0.469,0,0,0); title.Size = UDim2.new(0,100,0,28)
+        title.BackgroundColor3 = Color3.fromRGB(242,60,255); title.BorderSizePixel = 0
+        title.Font = Enum.Font.SourceSans; title.TextScaled = true
+        title.TextColor3 = Color3.fromRGB(0,0,0); title.Text = "Void FLY"
+        FlyPanel = sg; FlySpeedBox = sBox; FlyStartBtn = oBtn; FlySyncBtn()
+        oBtn.MouseButton1Click:Connect(function()
+            if FlyOn then FlyStop() else FlyStart() end
+        end)
+        pBtn.MouseButton1Click:Connect(function() FlySetSpeed(flySpeed+5) end)
+        nBtn.MouseButton1Click:Connect(function() FlySetSpeed(flySpeed-5) end)
+        cBtn.MouseButton1Click:Connect(function()
+            FlyStop(); FlyDestroyPanel()
+            if tbl6.Toggles and tbl6.Toggles.VoidFly then
+                pcall(function() tbl6.Toggles.VoidFly.Update(false) end)
+            end
+            tbl.VoidFly = false
+        end)
+        local clist = {uBtn,dBtn,oBtn,pBtn,sBox,nBtn,hBtn}
+        hBtn.MouseButton1Click:Connect(function()
+            for _,w in ipairs(clist) do w.Visible = false end
+            h2Btn.Visible = true; f.BackgroundTransparency = 1
+            cBtn.Position = UDim2.new(0,0,-1,57)
+        end)
+        h2Btn.MouseButton1Click:Connect(function()
+            for _,w in ipairs(clist) do w.Visible = true end
+            h2Btn.Visible = false; f.BackgroundTransparency = 0
+            cBtn.Position = UDim2.new(0,0,-1,27)
+        end)
+        local function startHold(delta)
+            FlyStopHold(); FlySetSpeed(flySpeed+delta)
+            FlyHoldConn = v6.Heartbeat:Connect(function() FlySetSpeed(flySpeed+delta) end)
+        end
+        uBtn.MouseButton1Down:Connect(function() startHold(1) end)
+        uBtn.MouseButton1Up:Connect(FlyStopHold); uBtn.MouseLeave:Connect(FlyStopHold)
+        dBtn.MouseButton1Down:Connect(function() startHold(-1) end)
+        dBtn.MouseButton1Up:Connect(FlyStopHold); dBtn.MouseLeave:Connect(FlyStopHold)
+        sBox.FocusLost:Connect(function()
+            local n = tonumber(sBox.Text)
+            if n then FlySetSpeed(n) else sBox.Text = tostring(flySpeed) end
+        end)
+    end
+    localPlayer.CharacterAdded:Connect(function()
+        task.wait(0.15)
+        flyCharacter = localPlayer.Character
+        flyHumanoid  = flyCharacter and flyCharacter:FindFirstChildOfClass("Humanoid")
+        flyRoot      = flyCharacter and flyCharacter:FindFirstChild("HumanoidRootPart")
+        if FlyOn then FlySetupPhysics() end
+    end)
+    tbl6.Functions = tbl6.Functions or {}
+    tbl6.Functions["VoidFly"] = {
+        Running = false, NoLock = true,
+        Start = function() FlyBuildPanel(); FlyStart() end,
+        Stop  = function() FlyStop(); FlyDestroyPanel() end,
+    }
+    if tbl.Fly or tbl.VoidFly then FlyBuildPanel(); FlyStart() end
+end
 	tbl6.CoreSetup = function(arg)
 		if arg.SetupData then
 			arg:SetupData()
@@ -14666,339 +14781,6 @@ tbl6.SilentAim = {
 
 		print(string.format("[Quantum Onyx] %s initialized in %.4fs", arg, tick() - now))
 	end
-        -- ================================================================
--- [VoidVIP Fly] 独立飞行模块 移植到 QuantumOnyx
--- ================================================================
-do
-    local FLY_MIN = 1
-    local FLY_MAX = 10000
-
-    -- 读取已保存的速度，否则用默认值 350
-    local flySpeed = math.clamp(
-        math.floor(tonumber(tbl.FlySpeed) or 350),
-        FLY_MIN, FLY_MAX
-    )
-    tbl.FlySpeed = flySpeed
-
-    local FlyOn          = false
-    local FlyLoopConn    = nil
-    local FlyHoldConn    = nil
-    local FlyPanel       = nil   -- ScreenGui
-    local FlySpeedBox    = nil   -- TextBox
-    local FlyStartBtn    = nil   -- TextButton
-    local FlyControls    = nil
-
-    local flyAttachment, flyLv, flyAo = nil, nil, nil
-    local flyCharacter, flyHumanoid, flyRoot = nil, nil, nil
-    local flyLockedTracks = {}
-    local flyAnimateScript = nil
-
-    -- ---- 工具函数 ------------------------------------------------
-    local function FlyClamp(v)
-        v = math.floor(tonumber(v) or flySpeed)
-        return math.clamp(v, FLY_MIN, FLY_MAX)
-    end
-
-    local function FlyGetControls()
-        if FlyControls then return FlyControls end
-        pcall(function()
-            local pm = require(localPlayer.PlayerScripts:WaitForChild("PlayerModule", 5))
-            FlyControls = pm:GetControls()
-        end)
-        return FlyControls
-    end
-
-    local function FlyStopHold()
-        if FlyHoldConn then FlyHoldConn:Disconnect(); FlyHoldConn = nil end
-    end
-
-    local function FlyClearPhysics()
-        if flyAttachment then flyAttachment:Destroy(); flyAttachment = nil end
-        flyLv, flyAo = nil, nil
-    end
-
-    local function FlyLockPose()
-        if not flyHumanoid or not flyCharacter then return end
-        flyAnimateScript = flyCharacter:FindFirstChild("Animate")
-        if flyAnimateScript then flyAnimateScript.Disabled = true end
-        flyLockedTracks = {}
-        for _, track in ipairs(flyHumanoid:GetPlayingAnimationTracks()) do
-            track:AdjustSpeed(0)
-            table.insert(flyLockedTracks, track)
-        end
-    end
-
-    local function FlyUnlockPose()
-        for _, track in ipairs(flyLockedTracks) do
-            pcall(function() track:AdjustSpeed(1) end)
-        end
-        flyLockedTracks = {}
-        if flyAnimateScript then
-            flyAnimateScript.Disabled = false
-            flyAnimateScript = nil
-        elseif flyCharacter then
-            local a = flyCharacter:FindFirstChild("Animate")
-            if a then a.Disabled = false end
-        end
-    end
-
-    local function FlyKeepPoseLocked()
-        if not FlyOn or not flyHumanoid then return end
-        for _, track in ipairs(flyHumanoid:GetPlayingAnimationTracks()) do
-            if track.Speed ~= 0 then track:AdjustSpeed(0) end
-        end
-    end
-
-    local function FlySetupPhysics()
-        flyCharacter = localPlayer.Character or localPlayer.CharacterAdded:Wait()
-        flyHumanoid  = flyCharacter:WaitForChild("Humanoid")
-        flyRoot      = flyCharacter:WaitForChild("HumanoidRootPart")
-        FlyClearPhysics()
-        if not FlyOn then return end
-
-        FlyLockPose()
-        flyHumanoid.PlatformStand = true
-
-        flyAttachment = Instance.new("Attachment", flyRoot)
-
-        flyLv = Instance.new("LinearVelocity", flyAttachment)
-        flyLv.MaxForce = 9e9
-        flyLv.VectorVelocity = Vector3.zero
-        flyLv.Attachment0 = flyAttachment
-        flyLv.RelativeTo = Enum.ActuatorRelativeTo.World
-
-        flyAo = Instance.new("AlignOrientation", flyAttachment)
-        flyAo.MaxTorque = 9e9
-        flyAo.Responsiveness = 200
-        flyAo.Mode = Enum.OrientationAlignmentMode.OneAttachment
-        flyAo.Attachment0 = flyAttachment
-    end
-
-    local function FlySyncBtn()
-        if FlyStartBtn then
-            FlyStartBtn.Text = FlyOn and "停止" or "开始"
-        end
-    end
-
-    local function FlySetSpeed(v)
-        flySpeed = FlyClamp(v)
-        tbl.FlySpeed = flySpeed
-        if FlySpeedBox then FlySpeedBox.Text = tostring(flySpeed) end
-    end
-
-    local function FlyBindLoop()
-        if FlyLoopConn then return end
-        local controls = FlyGetControls()
-        if not controls then return end
-        FlyLoopConn = v6.RenderStepped:Connect(function()
-            if not FlyOn or not flyRoot or not flyLv or not flyAo
-            or not v2.CurrentCamera then return end
-            FlyKeepPoseLocked()
-            local cam = v2.CurrentCamera
-            local mv = controls:GetMoveVector()
-            local dir = Vector3.zero
-            if mv.Magnitude > 0 then
-                local raw = (cam.CFrame.LookVector * -mv.Z)
-                          + (cam.CFrame.RightVector *  mv.X)
-                if raw.Magnitude > 0.001 then dir = raw.Unit end
-            end
-            if dir.Magnitude > 0 then
-                local spd = math.floor(flySpeed * 1000) / 1000
-                local vel = dir * spd
-                flyLv.VectorVelocity = vel
-                flyRoot.AssemblyLinearVelocity = vel
-            else
-                flyLv.VectorVelocity = Vector3.zero
-                flyRoot.AssemblyLinearVelocity = Vector3.zero
-            end
-            flyAo.CFrame = cam.CFrame
-        end)
-    end
-
-    -- ---- 开关 ----------------------------------------------------
-    local function FlyStart()
-        if FlyOn then return end
-        FlyOn = true
-        tbl.Fly = true
-        FlySetupPhysics()
-        FlyBindLoop()
-        FlySyncBtn()
-    end
-
-    local function FlyStop()
-        if not FlyOn then return end
-        FlyOn = false
-        tbl.Fly = false
-        if FlyLoopConn then FlyLoopConn:Disconnect(); FlyLoopConn = nil end
-        if flyHumanoid then pcall(function() flyHumanoid.PlatformStand = false end) end
-        FlyClearPhysics()
-        FlyUnlockPose()
-        FlySyncBtn()
-    end
-
-    -- ---- 面板 UI（与 VoidVIP 完全一致）--------------------------
-    local function FlyDestroyPanel()
-        FlyStopHold()
-        if FlyPanel then FlyPanel:Destroy(); FlyPanel = nil end
-        FlySpeedBox = nil; FlyStartBtn = nil
-    end
-
-    local function FlyBuildPanel()
-        if FlyPanel then return end
-        local pg = localPlayer:WaitForChild("PlayerGui")
-        local existing = pg:FindFirstChild("VoidFly")
-        if existing then existing:Destroy() end
-
-        -- ScreenGui
-        local sg = Instance.new("ScreenGui")
-        sg.Name           = "VoidFly"
-        sg.ResetOnSpawn   = false
-        sg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-        sg.Parent         = pg
-
-        -- 主 Frame
-        local f = Instance.new("Frame", sg)
-        f.BackgroundColor3 = Color3.fromRGB(163, 255, 137)
-        f.BorderColor3     = Color3.fromRGB(103, 221, 213)
-        f.Position         = UDim2.new(0.1, 0, 0.38, 0)
-        f.Size             = UDim2.new(0, 190, 0, 57)
-        f.Active           = true
-        f.Draggable        = true
-
-        local function mkBtn(parent, name, pos, size, bg, txt)
-            local b = Instance.new("TextButton", parent)
-            b.Name             = name
-            b.Position         = pos
-            b.Size             = size
-            b.BackgroundColor3 = bg
-            b.BorderSizePixel  = 0
-            b.Font             = Enum.Font.SourceSans
-            b.TextScaled       = true
-            b.TextColor3       = Color3.fromRGB(0, 0, 0)
-            b.Text             = txt
-            return b
-        end
-
-        local uBtn = mkBtn(f,"Up",    UDim2.new(0,0,0,0),          UDim2.new(0,44,0,28),  Color3.fromRGB(79,255,152),  "加速")
-        local dBtn = mkBtn(f,"Down",  UDim2.new(0,0,0.491,0),      UDim2.new(0,44,0,28),  Color3.fromRGB(215,255,121), "减速")
-        local pBtn = mkBtn(f,"Plus",  UDim2.new(0.231,0,0,0),      UDim2.new(0,45,0,28),  Color3.fromRGB(133,145,255), "+5")
-        local nBtn = mkBtn(f,"Minus", UDim2.new(0.231,0,0.491,0),  UDim2.new(0,45,0,29),  Color3.fromRGB(123,255,247), "-5")
-        local oBtn = mkBtn(f,"OnOff", UDim2.new(0.702,0,0.491,0),  UDim2.new(0,56,0,28),  Color3.fromRGB(255,249,74),  "开始")
-        local cBtn = mkBtn(f,"Close", UDim2.new(0,0,-1,27),        UDim2.new(0,45,0,28),  Color3.fromRGB(225,25,0),    "关闭")
-        local hBtn = mkBtn(f,"Hide",  UDim2.new(0,44,-1,27),       UDim2.new(0,45,0,28),  Color3.fromRGB(192,150,230), "隐藏")
-        local h2Btn= mkBtn(f,"Show",  UDim2.new(0,44,-1,57),       UDim2.new(0,45,0,28),  Color3.fromRGB(192,150,230), "显示")
-        h2Btn.Visible = false
-
-        local sBox = Instance.new("TextBox", f)
-        sBox.Name             = "speed"
-        sBox.Position         = UDim2.new(0.468,0,0.491,0)
-        sBox.Size             = UDim2.new(0,44,0,28)
-        sBox.BackgroundColor3 = Color3.fromRGB(255,85,0)
-        sBox.BorderSizePixel  = 0
-        sBox.Font             = Enum.Font.SourceSans
-        sBox.TextScaled       = true
-        sBox.TextColor3       = Color3.fromRGB(0,0,0)
-        sBox.Text             = tostring(flySpeed)
-        sBox.ClearTextOnFocus = false
-        sBox.TextEditable     = true
-
-        local title = Instance.new("TextLabel", f)
-        title.Position         = UDim2.new(0.469,0,0,0)
-        title.Size             = UDim2.new(0,100,0,28)
-        title.BackgroundColor3 = Color3.fromRGB(242,60,255)
-        title.BorderSizePixel  = 0
-        title.Font             = Enum.Font.SourceSans
-        title.TextScaled       = true
-        title.TextColor3       = Color3.fromRGB(0,0,0)
-        title.Text             = "Void FLY"
-
-        FlyPanel   = sg
-        FlySpeedBox = sBox
-        FlyStartBtn = oBtn
-        FlySyncBtn()
-
-        -- 按钮事件
-        oBtn.MouseButton1Click:Connect(function()
-            if FlyOn then FlyStop() else FlyStart() end
-        end)
-        pBtn.MouseButton1Click:Connect(function() FlySetSpeed(flySpeed + 5) end)
-        nBtn.MouseButton1Click:Connect(function() FlySetSpeed(flySpeed - 5) end)
-
-        cBtn.MouseButton1Click:Connect(function()
-            FlyStop(); FlyDestroyPanel()
-            -- 同步关闭 QuantumOnyx UI 中的 Toggle
-            if tbl6.Toggles and tbl6.Toggles.VoidFly then
-                pcall(function() tbl6.Toggles.VoidFly.Update(false) end)
-            end
-            tbl.VoidFly = false
-        end)
-
-        -- 隐藏 / 显示
-        local controls_list = {uBtn, dBtn, oBtn, pBtn, sBox, nBtn, hBtn}
-        hBtn.MouseButton1Click:Connect(function()
-            for _, w in ipairs(controls_list) do w.Visible = false end
-            h2Btn.Visible = true
-            f.BackgroundTransparency = 1
-            cBtn.Position = UDim2.new(0,0,-1,57)
-        end)
-        h2Btn.MouseButton1Click:Connect(function()
-            for _, w in ipairs(controls_list) do w.Visible = true end
-            h2Btn.Visible = false
-            f.BackgroundTransparency = 0
-            cBtn.Position = UDim2.new(0,0,-1,27)
-        end)
-
-        -- 长按加速 / 减速
-        local function startHold(delta)
-            FlyStopHold()
-            FlySetSpeed(flySpeed + delta)
-            FlyHoldConn = v6.Heartbeat:Connect(function()
-                FlySetSpeed(flySpeed + delta)
-            end)
-        end
-        uBtn.MouseButton1Down:Connect(function() startHold( 1) end)
-        uBtn.MouseButton1Up:Connect(FlyStopHold)
-        uBtn.MouseLeave:Connect(FlyStopHold)
-        dBtn.MouseButton1Down:Connect(function() startHold(-1) end)
-        dBtn.MouseButton1Up:Connect(FlyStopHold)
-        dBtn.MouseLeave:Connect(FlyStopHold)
-
-        sBox.FocusLost:Connect(function()
-            local n = tonumber(sBox.Text)
-            if n then FlySetSpeed(n) else sBox.Text = tostring(flySpeed) end
-        end)
-    end
-
-    -- ---- 角色重生时恢复飞行 ------------------------------------
-    localPlayer.CharacterAdded:Connect(function()
-        task.wait(0.15)
-        flyCharacter = localPlayer.Character
-        flyHumanoid  = flyCharacter and flyCharacter:FindFirstChildOfClass("Humanoid")
-        flyRoot      = flyCharacter and flyCharacter:FindFirstChild("HumanoidRootPart")
-        if FlyOn then FlySetupPhysics() end
-    end)
-
-    -- ---- 注册到 QuantumOnyx Functions（NoLock=true 不占主锁）--
-    tbl6.Functions = tbl6.Functions or {}
-    tbl6.Functions["VoidFly"] = {
-        Running = false,
-        NoLock  = true,
-        Start   = function()
-            FlyBuildPanel()
-            FlyStart()
-        end,
-        Stop = function()
-            FlyStop()
-            FlyDestroyPanel()
-        end,
-    }
-
-    -- 若配置中已启用飞行则立即恢复
-    if tbl.Fly or tbl.VoidFly then
-        FlyBuildPanel()
-        FlyStart()
-    end
-end
 	fn27("CoreSetup")
 	fn27("CombatHooks")
 	fn27("RuntimeServices")
